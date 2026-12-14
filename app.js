@@ -26,6 +26,7 @@ const STATIONS = [
 let simTimeSec = 5 * 3600 + 30 * 60;
 let isPlaying = false;
 let trains = [];
+let turnarounds = []; // 折り返し待機データ
 
 const svg = document.getElementById("railway-svg");
 const scaleX = 43;
@@ -100,6 +101,52 @@ function parseOud2(text) {
   return parsedTrains;
 }
 
+// 同じ運用番号を持つ前後の列車を繋いで「折り返し待機区間」を生成
+function buildTurnarounds(trainList) {
+  const opGroups = {};
+  trainList.forEach(tr => {
+    if (!tr.operation) return;
+    if (!opGroups[tr.operation]) opGroups[tr.operation] = [];
+    opGroups[tr.operation].push(tr);
+  });
+
+  const waits = [];
+  Object.keys(opGroups).forEach(op => {
+    // 発車時刻順にソート
+    const list = opGroups[op].sort((a, b) => a.stops[0].arrSec - b.stops[0].arrSec);
+    
+    // 始発列車の発車前（出庫〜5分前）の在線表示
+    if (list.length > 0) {
+      const firstStop = list[0].stops[0];
+      waits.push({
+        stationIdx: firstStop.stationIdx,
+        track: firstStop.track,
+        startSec: firstStop.depSec - 300,
+        endSec: firstStop.arrSec,
+        label: op,
+        type: list[0].type
+      });
+    }
+
+    // 列車間の折り返し在線（前列車到着 〜 次列車発車）
+    for (let i = 0; i < list.length - 1; i++) {
+      const prevLast = list[i].stops[list[i].stops.length - 1];
+      const nextFirst = list[i + 1].stops[0];
+      if (prevLast.stationIdx === nextFirst.stationIdx && nextFirst.depSec > prevLast.arrSec) {
+        waits.push({
+          stationIdx: nextFirst.stationIdx,
+          track: nextFirst.track,
+          startSec: prevLast.arrSec,
+          endSec: nextFirst.depSec,
+          label: op,
+          type: list[i + 1].type
+        });
+      }
+    }
+  });
+  return waits;
+}
+
 function oudTimeToSec(t) {
   if (!t) return null;
   const clean = t.replace(/[^0-9]/g, "");
@@ -120,12 +167,33 @@ function oudTimeToSec(t) {
 
 function updateTrains() {
   let trainsHTML = "";
+  const colors = ["#e0e0e0", "#ff5252", "#40c4ff"];
 
+  // 1. 折り返し待機中の列車を描画（少し暗めの枠線で「折り返し中」を表現）
+  turnarounds.forEach(w => {
+    if (simTimeSec > w.startSec && simTimeSec < w.endSec) {
+      const st = STATIONS[w.stationIdx];
+      let yOffset = 150;
+      if (st.tracks >= 2 && w.track === 2) yOffset = 180;
+      if (st.tracks === 3 && w.track === 3) yOffset = 120;
+      const x = offsetX + st.km * scaleX;
+      const color = colors[w.type] || "#40c4ff";
+
+      trainsHTML += `
+        <g class="train-node">
+          <rect x="${x - 22}" y="${yOffset - 10}" width="44" height="20" rx="4" fill="#2b303b" stroke="${color}" stroke-width="2" />
+          <text x="${x}" y="${yOffset + 4}" font-size="9" font-weight="bold" fill="${color}" text-anchor="middle">${w.label}</text>
+        </g>
+      `;
+    }
+  });
+
+  // 2. 走行中・駅停車中の営業列車を描画
   trains.forEach(tr => {
     if (tr.stops.length === 0) return;
     const first = tr.stops[0];
     const last = tr.stops[tr.stops.length - 1];
-    if (simTimeSec < first.arrSec - 60 || simTimeSec > last.depSec + 60) return;
+    if (simTimeSec < first.arrSec || simTimeSec > last.depSec) return;
 
     let currentKm = STATIONS[first.stationIdx].km;
     let yOffset = 150;
@@ -150,7 +218,6 @@ function updateTrains() {
       }
     }
 
-    const colors = ["#e0e0e0", "#ff5252", "#40c4ff"];
     const color = colors[tr.type] || "#40c4ff";
     const x = offsetX + currentKm * scaleX;
     const labelText = tr.number || "臨";
@@ -185,11 +252,12 @@ function handleFile(file) {
   reader.onload = e => {
     trains = parseOud2(e.target.result);
     const validTrains = trains.filter(t => t.stops.length > 0);
+    turnarounds = buildTurnarounds(validTrains);
     if (validTrains.length > 0) {
       const minSec = Math.min(...validTrains.map(t => t.stops[0].arrSec));
-      simTimeSec = minSec - 60;
+      simTimeSec = minSec - 120;
     }
-    document.getElementById("status-text").textContent = `読込完了: ${file.name}（有効列車 ${validTrains.length} 本）`;
+    document.getElementById("status-text").textContent = `読込完了: ${file.name}（有効列車 ${validTrains.length} 本 / 折り返し接続 ${turnarounds.length} 件）`;
     updateTrains();
   };
   reader.readAsText(file, "UTF-8");
