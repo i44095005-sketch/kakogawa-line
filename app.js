@@ -1,18 +1,18 @@
-// 1. 加古川線 全21駅マスタ（距離km・交換可否・番線構成・特別制約）
+// 1. 加古川線 全21駅マスタ（距離km・交換可否・番線構成）
 const STATIONS = [
-  { name: "加古川", km: 0.0, tracks: 2, note: "5・6番線(頭端)" },
-  { name: "日岡", km: 2.3, tracks: 2, note: "交換可(安全側線なし)" },
-  { name: "神野", km: 4.8, tracks: 2, note: "交換可" },
-  { name: "厄神", km: 7.4, tracks: 2, note: "交換可・車両基地併設" },
-  { name: "市場", km: 11.5, tracks: 2, note: "交換可(一線スルー)" },
+  { name: "加古川", km: 0.0, tracks: 2 },
+  { name: "日岡", km: 2.3, tracks: 2 },
+  { name: "神野", km: 4.8, tracks: 2 },
+  { name: "厄神", km: 7.4, tracks: 2 },
+  { name: "市場", km: 11.5, tracks: 2 },
   { name: "小野町", km: 13.7, tracks: 1 },
-  { name: "粟生", km: 16.6, tracks: 2, note: "交換/折り返し可・神鉄接続" },
+  { name: "粟生", km: 16.6, tracks: 2 },
   { name: "河合西", km: 19.2, tracks: 1 },
   { name: "青野ケ原", km: 21.3, tracks: 1 },
-  { name: "社町", km: 24.2, tracks: 2, note: "交換可(方向別固定)" },
+  { name: "社町", km: 24.2, tracks: 2 },
   { name: "滝野", km: 27.3, tracks: 1 },
   { name: "滝", km: 28.4, tracks: 1 },
-  { name: "西脇市", km: 31.2, tracks: 3, note: "1番:谷川2両 / 2・3番:加古川4両" },
+  { name: "西脇市", km: 31.2, tracks: 3 },
   { name: "新西脇", km: 32.3, tracks: 1 },
   { name: "比延", km: 34.6, tracks: 1 },
   { name: "日本へそ公園", km: 36.1, tracks: 1 },
@@ -20,22 +20,21 @@ const STATIONS = [
   { name: "本黒田", km: 42.0, tracks: 1 },
   { name: "船町口", km: 43.8, tracks: 1 },
   { name: "久下村", km: 46.3, tracks: 1 },
-  { name: "谷川", km: 48.5, tracks: 1, note: "1閉塞終端(2両まで)" }
+  { name: "谷川", km: 48.5, tracks: 1 }
 ];
 
-let simTimeSec = 5 * 3600 + 30 * 60; // 05:30:00 スタート
+let simTimeSec = 5 * 3600 + 30 * 60;
 let isPlaying = false;
-let trains = []; // 解析された列車リスト
+let trains = [];
 
-// 2. 路線図SVGの初期描画
 const svg = document.getElementById("railway-svg");
-const scaleX = 43; // 1kmあたりのピクセル幅
+const scaleX = 43;
 const offsetX = 60;
 
 function drawTrackBoard() {
   svg.innerHTML = "";
-  // 本線ライン
-  const mainLine = document.createElementNS("http://w3.org", "line");
+  const ns = "http://w3.org";
+  const mainLine = document.createElementNS(ns, "line");
   mainLine.setAttribute("x1", offsetX);
   mainLine.setAttribute("y1", 150);
   mainLine.setAttribute("x2", offsetX + 48.5 * scaleX);
@@ -43,32 +42,29 @@ function drawTrackBoard() {
   mainLine.setAttribute("class", "track");
   svg.appendChild(mainLine);
 
-  // 各駅と交換設備（副本線・3番線）の描画
   STATIONS.forEach(st => {
     const x = offsetX + st.km * scaleX;
-    // 交換駅（2線以上）の副本線描画
     if (st.tracks >= 2) {
-      const sub = document.createElementNS("http://w3.org", "path");
+      const sub = document.createElementNS(ns, "path");
       sub.setAttribute("d", `M ${x - 18} 150 L ${x - 10} 180 L ${x + 10} 180 L ${x + 18} 150`);
       sub.setAttribute("class", "track");
       svg.appendChild(sub);
     }
-    if (st.tracks === 3) { // 西脇市3番線
-      const sub3 = document.createElementNS("http://w3.org", "path");
+    if (st.tracks === 3) {
+      const sub3 = document.createElementNS(ns, "path");
       sub3.setAttribute("d", `M ${x - 18} 150 L ${x - 10} 120 L ${x + 10} 120 L ${x + 18} 150`);
       sub3.setAttribute("class", "track");
       svg.appendChild(sub3);
     }
 
-    // 駅点と駅名
-    const circle = document.createElementNS("http://w3.org", "circle");
+    const circle = document.createElementNS(ns, "circle");
     circle.setAttribute("cx", x);
     circle.setAttribute("cy", 150);
     circle.setAttribute("r", st.tracks >= 2 ? 5 : 3);
     circle.setAttribute("fill", st.tracks >= 2 ? "#00e676" : "#aaa");
     svg.appendChild(circle);
 
-    const text = document.createElementNS("http://w3.org", "text");
+    const text = document.createElementNS(ns, "text");
     text.setAttribute("x", x);
     text.setAttribute("y", 215);
     text.setAttribute("class", "station-label");
@@ -77,14 +73,15 @@ function drawTrackBoard() {
   });
 }
 
-// 3. OuDiaSecond (.oud2) テキストパーサー
+// 改良版 OuDiaSecond (.oud2) パーサー（4桁/6桁時刻・番線・通過対応）
 function parseOud2(text) {
   const lines = text.split(/\r?\n/);
   const parsedTrains = [];
   let currentTrain = null;
-  let direction = "down"; // Kudari / Nobori
+  let direction = "down";
 
-  for (const line of lines) {
+  for (let rawLine of lines) {
+    const line = rawLine.trim();
     if (line === "Kudari.") direction = "down";
     if (line === "Nobori.") direction = "up";
     if (line === "Ressya.") {
@@ -99,18 +96,21 @@ function parseOud2(text) {
       if (line.startsWith("EkiJikoku=")) {
         const rawStops = line.split("=")[1].split(",");
         rawStops.forEach((item, idx) => {
-          // OuDia形式: "1;着/発$番線" (例: "1;605/606$1")
+          if (!item) return;
           const [statusPart, trackPart] = item.split("$");
           const [status, times] = statusPart.split(";");
-          if (status === "1" || status === "2") { // 1:停車, 2:通過
-            const [arrStr, depStr] = (times || "").split("/");
+          // 1:停車, 2:通過（時刻が入っている場合のみ対象）
+          if ((status === "1" || status === "2") && times) {
+            const [arrStr, depStr] = times.split("/");
+            const arrSec = oudTimeToSec(arrStr || depStr);
+            const depSec = oudTimeToSec(depStr || arrStr);
             const stIndex = direction === "down" ? idx : (STATIONS.length - 1 - idx);
-            if (STATIONS[stIndex]) {
+            if (STATIONS[stIndex] && arrSec !== null) {
               currentTrain.stops.push({
                 stationIdx: stIndex,
                 status: parseInt(status, 10),
-                arrSec: oudTimeToSec(arrStr || depStr),
-                depSec: oudTimeToSec(depStr || arrStr),
+                arrSec,
+                depSec: depSec !== null ? depSec : arrSec,
                 track: parseInt(trackPart || "1", 10)
               });
             }
@@ -122,24 +122,34 @@ function parseOud2(text) {
   return parsedTrains;
 }
 
-// OuDia時刻文字列（例: "635" -> 6:35:00, "140530" -> 14:05:30）を秒に変換
+// 3〜4桁（例: 605, 1430）および 5〜6桁（例: 60500, 143015）の両方に対応
 function oudTimeToSec(t) {
   if (!t) return null;
-  const s = t.padStart(4, "0");
-  const hh = parseInt(s.slice(0, s.length - 2), 10);
-  const mm = parseInt(s.slice(-2), 10);
-  return hh * 3600 + mm * 60;
+  const clean = t.replace(/[^0-9]/g, "");
+  if (!clean) return null;
+  if (clean.length <= 4) {
+    const s = clean.padStart(4, "0");
+    const hh = parseInt(s.slice(0, 2), 10);
+    const mm = parseInt(s.slice(2, 4), 10);
+    return hh * 3600 + mm * 60;
+  } else {
+    const s = clean.padStart(6, "0");
+    const hh = parseInt(s.slice(0, 2), 10);
+    const mm = parseInt(s.slice(2, 4), 10);
+    const ss = parseInt(s.slice(4, 6), 10);
+    return hh * 3600 + mm * 60 + ss;
+  }
 }
 
-// 4. 時刻に応じた列車位置の補間計算と描画
 function updateTrains() {
   document.querySelectorAll(".train-node").forEach(el => el.remove());
+  const ns = "http://w3.org";
 
   trains.forEach(tr => {
     if (tr.stops.length === 0) return;
     const first = tr.stops[0];
     const last = tr.stops[tr.stops.length - 1];
-    if (simTimeSec < first.arrSec - 120 || simTimeSec > last.depSec + 120) return;
+    if (simTimeSec < first.arrSec - 60 || simTimeSec > last.depSec + 60) return;
 
     let currentKm = STATIONS[first.stationIdx].km;
     let yOffset = 150;
@@ -147,14 +157,12 @@ function updateTrains() {
     for (let i = 0; i < tr.stops.length; i++) {
       const s = tr.stops[i];
       const st = STATIONS[s.stationIdx];
-      // 駅停車中
       if (simTimeSec >= s.arrSec && simTimeSec <= s.depSec) {
         currentKm = st.km;
         if (st.tracks >= 2 && s.track === 2) yOffset = 180;
         if (st.tracks === 3 && s.track === 3) yOffset = 120;
         break;
       }
-      // 駅間走行中
       if (i < tr.stops.length - 1) {
         const next = tr.stops[i + 1];
         if (simTimeSec > s.depSec && simTimeSec < next.arrSec) {
@@ -166,23 +174,22 @@ function updateTrains() {
       }
     }
 
-    // 種別色分け（0:黒=定期, 1:赤=時変, 2:青=臨時）
     const colors = ["#e0e0e0", "#ff5252", "#40c4ff"];
     const color = colors[tr.type] || "#40c4ff";
     const x = offsetX + currentKm * scaleX;
 
-    const g = document.createElementNS("http://w3.org", "g");
+    const g = document.createElementNS(ns, "g");
     g.setAttribute("class", "train-node");
 
-    const rect = document.createElementNS("http://w3.org", "rect");
-    rect.setAttribute("x", x - 16);
+    const rect = document.createElementNS(ns, "rect");
+    rect.setAttribute("x", x - 18);
     rect.setAttribute("y", yOffset - 10);
-    rect.setAttribute("width", 32);
+    rect.setAttribute("width", 36);
     rect.setAttribute("height", 20);
     rect.setAttribute("rx", 4);
     rect.setAttribute("fill", color);
 
-    const label = document.createElementNS("http://w3.org", "text");
+    const label = document.createElementNS(ns, "text");
     label.setAttribute("x", x);
     label.setAttribute("y", yOffset + 4);
     label.setAttribute("font-size", "10");
@@ -197,7 +204,6 @@ function updateTrains() {
   });
 }
 
-// 5. ファイルドロップ＆メインループ
 const dropZone = document.getElementById("drop-zone");
 const fileInput = document.getElementById("file-input");
 
@@ -216,8 +222,13 @@ function handleFile(file) {
   const reader = new FileReader();
   reader.onload = e => {
     trains = parseOud2(e.target.result);
-    document.getElementById("status-text").textContent = `読込完了: ${file.name}（全 ${trains.length} 本）`;
-    if (trains.length > 0) simTimeSec = trains[0].stops[0].arrSec - 60;
+    // 最初の列車の出発時刻に合わせて時計を自動セット
+    const validTrains = trains.filter(t => t.stops.length > 0);
+    if (validTrains.length > 0) {
+      const minSec = Math.min(...validTrains.map(t => t.stops[0].arrSec));
+      simTimeSec = minSec - 60;
+    }
+    document.getElementById("status-text").textContent = `読込完了: ${file.name}（有効列車 ${validTrains.length} 本）`;
     updateTrains();
   };
   reader.readAsText(file, "UTF-8");
