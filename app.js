@@ -30,50 +30,29 @@ let trains = [];
 const svg = document.getElementById("railway-svg");
 const scaleX = 43;
 const offsetX = 60;
+let baseBoardHTML = "";
 
 function drawTrackBoard() {
-  svg.innerHTML = "";
-  const ns = "http://w3.org";
-  const mainLine = document.createElementNS(ns, "line");
-  mainLine.setAttribute("x1", offsetX);
-  mainLine.setAttribute("y1", 150);
-  mainLine.setAttribute("x2", offsetX + 48.5 * scaleX);
-  mainLine.setAttribute("y2", 150);
-  mainLine.setAttribute("class", "track");
-  svg.appendChild(mainLine);
+  let html = `<line x1="${offsetX}" y1="150" x2="${offsetX + 48.5 * scaleX}" y2="150" class="track" />`;
 
   STATIONS.forEach(st => {
     const x = offsetX + st.km * scaleX;
     if (st.tracks >= 2) {
-      const sub = document.createElementNS(ns, "path");
-      sub.setAttribute("d", `M ${x - 18} 150 L ${x - 10} 180 L ${x + 10} 180 L ${x + 18} 150`);
-      sub.setAttribute("class", "track");
-      svg.appendChild(sub);
+      html += `<path d="M ${x - 18} 150 L ${x - 10} 180 L ${x + 10} 180 L ${x + 18} 150" class="track" />`;
     }
     if (st.tracks === 3) {
-      const sub3 = document.createElementNS(ns, "path");
-      sub3.setAttribute("d", `M ${x - 18} 150 L ${x - 10} 120 L ${x + 10} 120 L ${x + 18} 150`);
-      sub3.setAttribute("class", "track");
-      svg.appendChild(sub3);
+      html += `<path d="M ${x - 18} 150 L ${x - 10} 120 L ${x + 10} 120 L ${x + 18} 150" class="track" />`;
     }
-
-    const circle = document.createElementNS(ns, "circle");
-    circle.setAttribute("cx", x);
-    circle.setAttribute("cy", 150);
-    circle.setAttribute("r", st.tracks >= 2 ? 5 : 3);
-    circle.setAttribute("fill", st.tracks >= 2 ? "#00e676" : "#aaa");
-    svg.appendChild(circle);
-
-    const text = document.createElementNS(ns, "text");
-    text.setAttribute("x", x);
-    text.setAttribute("y", 215);
-    text.setAttribute("class", "station-label");
-    text.textContent = st.name;
-    svg.appendChild(text);
+    const r = st.tracks >= 2 ? 5 : 3;
+    const fill = st.tracks >= 2 ? "#00e676" : "#aaa";
+    html += `<circle cx="${x}" cy="150" r="${r}" fill="${fill}" />`;
+    html += `<text x="${x}" y="215" class="station-label">${st.name}</text>`;
   });
+
+  baseBoardHTML = html;
+  svg.innerHTML = baseBoardHTML;
 }
 
-// 改良版 OuDiaSecond (.oud2) パーサー（4桁/6桁時刻・番線・通過対応）
 function parseOud2(text) {
   const lines = text.split(/\r?\n/);
   const parsedTrains = [];
@@ -99,7 +78,6 @@ function parseOud2(text) {
           if (!item) return;
           const [statusPart, trackPart] = item.split("$");
           const [status, times] = statusPart.split(";");
-          // 1:停車, 2:通過（時刻が入っている場合のみ対象）
           if ((status === "1" || status === "2") && times) {
             const [arrStr, depStr] = times.split("/");
             const arrSec = oudTimeToSec(arrStr || depStr);
@@ -122,7 +100,6 @@ function parseOud2(text) {
   return parsedTrains;
 }
 
-// 3〜4桁（例: 605, 1430）および 5〜6桁（例: 60500, 143015）の両方に対応
 function oudTimeToSec(t) {
   if (!t) return null;
   const clean = t.replace(/[^0-9]/g, "");
@@ -142,8 +119,7 @@ function oudTimeToSec(t) {
 }
 
 function updateTrains() {
-  document.querySelectorAll(".train-node").forEach(el => el.remove());
-  const ns = "http://w3.org";
+  let trainsHTML = "";
 
   trains.forEach(tr => {
     if (tr.stops.length === 0) return;
@@ -177,31 +153,17 @@ function updateTrains() {
     const colors = ["#e0e0e0", "#ff5252", "#40c4ff"];
     const color = colors[tr.type] || "#40c4ff";
     const x = offsetX + currentKm * scaleX;
+    const labelText = tr.number || "臨";
 
-    const g = document.createElementNS(ns, "g");
-    g.setAttribute("class", "train-node");
-
-    const rect = document.createElementNS(ns, "rect");
-    rect.setAttribute("x", x - 18);
-    rect.setAttribute("y", yOffset - 10);
-    rect.setAttribute("width", 36);
-    rect.setAttribute("height", 20);
-    rect.setAttribute("rx", 4);
-    rect.setAttribute("fill", color);
-
-    const label = document.createElementNS(ns, "text");
-    label.setAttribute("x", x);
-    label.setAttribute("y", yOffset + 4);
-    label.setAttribute("font-size", "10");
-    label.setAttribute("font-weight", "bold");
-    label.setAttribute("fill", "#000");
-    label.setAttribute("text-anchor", "middle");
-    label.textContent = tr.number || "臨";
-
-    g.appendChild(rect);
-    g.appendChild(label);
-    svg.appendChild(g);
+    trainsHTML += `
+      <g class="train-node">
+        <rect x="${x - 18}" y="${yOffset - 10}" width="36" height="20" rx="4" fill="${color}" />
+        <text x="${x}" y="${yOffset + 4}" font-size="10" font-weight="bold" fill="#000" text-anchor="middle">${labelText}</text>
+      </g>
+    `;
   });
+
+  svg.innerHTML = baseBoardHTML + trainsHTML;
 }
 
 const dropZone = document.getElementById("drop-zone");
@@ -222,7 +184,6 @@ function handleFile(file) {
   const reader = new FileReader();
   reader.onload = e => {
     trains = parseOud2(e.target.result);
-    // 最初の列車の出発時刻に合わせて時計を自動セット
     const validTrains = trains.filter(t => t.stops.length > 0);
     if (validTrains.length > 0) {
       const minSec = Math.min(...validTrains.map(t => t.stops[0].arrSec));
