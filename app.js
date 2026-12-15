@@ -26,7 +26,7 @@ const STATIONS = [
 let simTimeSec = 5 * 3600 + 30 * 60;
 let isPlaying = false;
 let trains = [];
-let turnarounds = []; // 折り返し待機データ
+let turnarounds = [];
 
 const svg = document.getElementById("railway-svg");
 const scaleX = 43;
@@ -72,7 +72,12 @@ function parseOud2(text) {
     } else if (currentTrain) {
       if (line.startsWith("Ressyabangou=")) currentTrain.number = line.split("=")[1];
       if (line.startsWith("Ressyasyubetsu=")) currentTrain.type = parseInt(line.split("=")[1], 10);
-      if (line.startsWith("OperationNumber=")) currentTrain.operation = line.split("=")[1];
+      // OuDiaSecondV2の運用番号表記（OperationNumber または Operation0B）の両方に対応
+      if (line.startsWith("OperationNumber=")) {
+        currentTrain.operation = line.split("=")[1];
+      } else if (line.startsWith("Operation0B=") && !currentTrain.operation) {
+        currentTrain.operation = line.split("=")[1].split("$")[1] || line.split("=")[1];
+      }
       if (line.startsWith("EkiJikoku=")) {
         const rawStops = line.split("=")[1].split(",");
         rawStops.forEach((item, idx) => {
@@ -101,37 +106,25 @@ function parseOud2(text) {
   return parsedTrains;
 }
 
-// 同じ運用番号を持つ前後の列車を繋いで「折り返し待機区間」を生成
+// 運用番号一致（優先）＋ 同一駅・同一番線での折り返し自動マッチング
 function buildTurnarounds(trainList) {
+  const waits = [];
+  const usedNext = new Set();
+
+  // 1. まず運用番号が取得できている列車同士を接続
   const opGroups = {};
-  trainList.forEach(tr => {
-    if (!tr.operation) return;
-    if (!opGroups[tr.operation]) opGroups[tr.operation] = [];
-    opGroups[tr.operation].push(tr);
+  trainList.forEach((tr, idx) => {
+    if (tr.operation) {
+      if (!opGroups[tr.operation]) opGroups[tr.operation] = [];
+      opGroups[tr.operation].push({ tr, idx });
+    }
   });
 
-  const waits = [];
   Object.keys(opGroups).forEach(op => {
-    // 発車時刻順にソート
-    const list = opGroups[op].sort((a, b) => a.stops[0].arrSec - b.stops[0].arrSec);
-    
-    // 始発列車の発車前（出庫〜5分前）の在線表示
-    if (list.length > 0) {
-      const firstStop = list[0].stops[0];
-      waits.push({
-        stationIdx: firstStop.stationIdx,
-        track: firstStop.track,
-        startSec: firstStop.depSec - 300,
-        endSec: firstStop.arrSec,
-        label: op,
-        type: list[0].type
-      });
-    }
-
-    // 列車間の折り返し在線（前列車到着 〜 次列車発車）
+    const list = opGroups[op].sort((a, b) => a.tr.stops[0].arrSec - b.tr.stops[0].arrSec);
     for (let i = 0; i < list.length - 1; i++) {
-      const prevLast = list[i].stops[list[i].stops.length - 1];
-      const nextFirst = list[i + 1].stops[0];
+      const prevLast = list[i].tr.stops[list[i].tr.stops.length - 1];
+      const nextFirst = list[i + 1].tr.stops[0];
       if (prevLast.stationIdx === nextFirst.stationIdx && nextFirst.depSec > prevLast.arrSec) {
         waits.push({
           stationIdx: nextFirst.stationIdx,
@@ -139,11 +132,50 @@ function buildTurnarounds(trainList) {
           startSec: prevLast.arrSec,
           endSec: nextFirst.depSec,
           label: op,
-          type: list[i + 1].type
+          type: list[i + 1].tr.type
         });
+        usedNext.add(list[i + 1].idx);
       }
     }
   });
+
+  // 2. 運用番号が空欄または未マッチの列車について、同一駅・同一番線・折り返し時間(1分〜45分)で自動接続
+  const sortedByArr = trainList.map((tr, idx) => ({ tr, idx }))
+    .sort((a, b) => a.tr.stops[a.tr.stops.length - 1].arrSec - b.tr.stops[b.tr.stops.length - 1].arrSec);
+
+  sortedByArr.forEach(prev => {
+    const prevLast = prev.tr.stops[prev.tr.stops.length - 1];
+    // すでに接続済みのペアならスキップ
+    const alreadyConnected = waits.some(w => w.stationIdx === prevLast.stationIdx && w.startSec === prevLast.arrSec);
+    if (alreadyConnected) return;
+
+    // 同じ駅・同じ番線で、到着後1分〜45分以内に出発する最も早い次列車を探す
+    let bestNext = null;
+    trainList.forEach((cand, cIdx) => {
+      if (prev.idx === cIdx || usedNext.has(cIdx)) return;
+      const candFirst = cand.stops[0];
+      const diff = candFirst.depSec - prevLast.arrSec;
+      if (candFirst.stationIdx === prevLast.stationIdx && candFirst.track === prevLast.track && diff >= 60 && diff <= 2700) {
+        if (!bestNext || candFirst.depSec < bestNext.tr.stops[0].depSec) {
+          bestNext = { tr: cand, idx: cIdx };
+        }
+      }
+    });
+
+    if (bestNext) {
+      const nextFirst = bestNext.tr.stops[0];
+      waits.push({
+        stationIdx: nextFirst.stationIdx,
+        track: nextFirst.track,
+        startSec: prevLast.arrSec,
+        endSec: nextFirst.depSec,
+        label: bestNext.tr.operation || `折:${bestNext.tr.number || "臨"}`,
+        type: bestNext.tr.type
+      });
+      usedNext.add(bestNext.idx);
+    }
+  });
+
   return waits;
 }
 
@@ -169,7 +201,7 @@ function updateTrains() {
   let trainsHTML = "";
   const colors = ["#e0e0e0", "#ff5252", "#40c4ff"];
 
-  // 1. 折り返し待機中の列車を描画（少し暗めの枠線で「折り返し中」を表現）
+  // 1. 折り返し待機中の列車を描画
   turnarounds.forEach(w => {
     if (simTimeSec > w.startSec && simTimeSec < w.endSec) {
       const st = STATIONS[w.stationIdx];
@@ -181,7 +213,7 @@ function updateTrains() {
 
       trainsHTML += `
         <g class="train-node">
-          <rect x="${x - 22}" y="${yOffset - 10}" width="44" height="20" rx="4" fill="#2b303b" stroke="${color}" stroke-width="2" />
+          <rect x="${x - 24}" y="${yOffset - 10}" width="48" height="20" rx="4" fill="#2b303b" stroke="${color}" stroke-width="2" />
           <text x="${x}" y="${yOffset + 4}" font-size="9" font-weight="bold" fill="${color}" text-anchor="middle">${w.label}</text>
         </g>
       `;
@@ -245,36 +277,32 @@ dropZone.addEventListener("drop", e => {
   handleFile(e.dataTransfer.files[0]);
 });
 fileInput.addEventListener("change", e => handleFile(e.target.files[0]));
-
 function handleFile(file) {
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = e => {
-    trains = parseOud2(e.target.result);
-    const validTrains = trains.filter(t => t.stops.length > 0);
-    turnarounds = buildTurnarounds(validTrains);
-    if (validTrains.length > 0) {
-      const minSec = Math.min(...validTrains.map(t => t.stops[0].arrSec));
-      simTimeSec = minSec - 120;
-    }
-    document.getElementById("status-text").textContent = `読込完了: ${file.name}（有効列車 ${validTrains.length} 本 / 折り返し接続 ${turnarounds.length} 件）`;
-    updateTrains();
-  };
-  reader.readAsText(file, "UTF-8");
+if (!file) return;
+const reader = new FileReader();
+reader.onload = e => {
+trains = parseOud2(e.target.result);
+const validTrains = trains.filter(t => t.stops.length > 0);
+turnarounds = buildTurnarounds(validTrains);
+if (validTrains.length > 0) {
+const minSec = Math.min(...validTrains.map(t => t.stops[0].arrSec));
+simTimeSec = minSec - 120;
 }
-
+document.getElementById("status-text").textContent = 読込完了: ${file.name}（有効列車 ${validTrains.length} 本 / 折り返し接続 ${turnarounds.length} 件）;
+updateTrains();
+};
+reader.readAsText(file, "UTF-8");
+}
 document.getElementById("btn-play").addEventListener("click", () => { isPlaying = !isPlaying; });
-
 setInterval(() => {
-  if (isPlaying) {
-    const speed = parseInt(document.getElementById("speed-select").value, 10);
-    simTimeSec += speed;
-  }
-  const hh = String(Math.floor(simTimeSec / 3600) % 24).padStart(2, "0");
-  const mm = String(Math.floor((simTimeSec % 3600) / 60)).padStart(2, "0");
-  const ss = String(simTimeSec % 60).padStart(2, "0");
-  document.getElementById("clock").textContent = `${hh}:${mm}:${ss}`;
-  updateTrains();
+if (isPlaying) {
+const speed = parseInt(document.getElementById("speed-select").value, 10);
+simTimeSec += speed;
+}
+const hh = String(Math.floor(simTimeSec / 3600) % 24).padStart(2, "0");
+const mm = String(Math.floor((simTimeSec % 3600) / 60)).padStart(2, "0");
+const ss = String(simTimeSec % 60).padStart(2, "0");
+document.getElementById("clock").textContent = ${hh}:${mm}:${ss};
+updateTrains();
 }, 1000);
-
 drawTrackBoard();
