@@ -1,4 +1,3 @@
-// 1. 加古川線 全21駅マスタ（距離km・交換可否・番線構成）
 const STATIONS = [
   { name: "加古川", km: 0.0, tracks: 2 },
   { name: "日岡", km: 2.3, tracks: 2 },
@@ -53,7 +52,6 @@ function drawTrackBoard() {
   baseBoardHTML = html;
   svg.innerHTML = baseBoardHTML;
 }
-
 function parseOud2(text) {
   const lines = text.split(/\r?\n/);
   const parsedTrains = [];
@@ -72,7 +70,6 @@ function parseOud2(text) {
     } else if (currentTrain) {
       if (line.startsWith("Ressyabangou=")) currentTrain.number = line.split("=")[1];
       if (line.startsWith("Ressyasyubetsu=")) currentTrain.type = parseInt(line.split("=")[1], 10);
-      // OuDiaSecondV2の運用番号表記（OperationNumber または Operation0B）の両方に対応
       if (line.startsWith("OperationNumber=")) {
         currentTrain.operation = line.split("=")[1];
       } else if (line.startsWith("Operation0B=") && !currentTrain.operation) {
@@ -106,13 +103,11 @@ function parseOud2(text) {
   return parsedTrains;
 }
 
-// 運用番号一致（優先）＋ 同一駅・同一番線での折り返し自動マッチング
 function buildTurnarounds(trainList) {
   const waits = [];
   const usedNext = new Set();
-
-  // 1. まず運用番号が取得できている列車同士を接続
   const opGroups = {};
+
   trainList.forEach((tr, idx) => {
     if (tr.operation) {
       if (!opGroups[tr.operation]) opGroups[tr.operation] = [];
@@ -139,17 +134,14 @@ function buildTurnarounds(trainList) {
     }
   });
 
-  // 2. 運用番号が空欄または未マッチの列車について、同一駅・同一番線・折り返し時間(1分〜45分)で自動接続
   const sortedByArr = trainList.map((tr, idx) => ({ tr, idx }))
     .sort((a, b) => a.tr.stops[a.tr.stops.length - 1].arrSec - b.tr.stops[b.tr.stops.length - 1].arrSec);
 
   sortedByArr.forEach(prev => {
     const prevLast = prev.tr.stops[prev.tr.stops.length - 1];
-    // すでに接続済みのペアならスキップ
     const alreadyConnected = waits.some(w => w.stationIdx === prevLast.stationIdx && w.startSec === prevLast.arrSec);
     if (alreadyConnected) return;
 
-    // 同じ駅・同じ番線で、到着後1分〜45分以内に出発する最も早い次列車を探す
     let bestNext = null;
     trainList.forEach((cand, cIdx) => {
       if (prev.idx === cIdx || usedNext.has(cIdx)) return;
@@ -178,22 +170,16 @@ function buildTurnarounds(trainList) {
 
   return waits;
 }
-
 function oudTimeToSec(t) {
   if (!t) return null;
   const clean = t.replace(/[^0-9]/g, "");
   if (!clean) return null;
   if (clean.length <= 4) {
     const s = clean.padStart(4, "0");
-    const hh = parseInt(s.slice(0, 2), 10);
-    const mm = parseInt(s.slice(2, 4), 10);
-    return hh * 3600 + mm * 60;
+    return parseInt(s.slice(0, 2), 10) * 3600 + parseInt(s.slice(2, 4), 10) * 60;
   } else {
     const s = clean.padStart(6, "0");
-    const hh = parseInt(s.slice(0, 2), 10);
-    const mm = parseInt(s.slice(2, 4), 10);
-    const ss = parseInt(s.slice(4, 6), 10);
-    return hh * 3600 + mm * 60 + ss;
+    return parseInt(s.slice(0, 2), 10) * 3600 + parseInt(s.slice(2, 4), 10) * 60 + parseInt(s.slice(4, 6), 10);
   }
 }
 
@@ -201,7 +187,6 @@ function updateTrains() {
   let trainsHTML = "";
   const colors = ["#e0e0e0", "#ff5252", "#40c4ff"];
 
-  // 1. 折り返し待機中の列車を描画
   turnarounds.forEach(w => {
     if (simTimeSec > w.startSec && simTimeSec < w.endSec) {
       const st = STATIONS[w.stationIdx];
@@ -211,16 +196,10 @@ function updateTrains() {
       const x = offsetX + st.km * scaleX;
       const color = colors[w.type] || "#40c4ff";
 
-      trainsHTML += `
-        <g class="train-node">
-          <rect x="${x - 24}" y="${yOffset - 10}" width="48" height="20" rx="4" fill="#2b303b" stroke="${color}" stroke-width="2" />
-          <text x="${x}" y="${yOffset + 4}" font-size="9" font-weight="bold" fill="${color}" text-anchor="middle">${w.label}</text>
-        </g>
-      `;
+      trainsHTML += `<g class="train-node"><rect x="${x - 24}" y="${yOffset - 10}" width="48" height="20" rx="4" fill="#2b303b" stroke="${color}" stroke-width="2" /><text x="${x}" y="${yOffset + 4}" font-size="9" font-weight="bold" fill="${color}" text-anchor="middle">${w.label}</text></g>`;
     }
   });
 
-  // 2. 走行中・駅停車中の営業列車を描画
   trains.forEach(tr => {
     if (tr.stops.length === 0) return;
     const first = tr.stops[0];
@@ -254,12 +233,7 @@ function updateTrains() {
     const x = offsetX + currentKm * scaleX;
     const labelText = tr.number || "臨";
 
-    trainsHTML += `
-      <g class="train-node">
-        <rect x="${x - 18}" y="${yOffset - 10}" width="36" height="20" rx="4" fill="${color}" />
-        <text x="${x}" y="${yOffset + 4}" font-size="10" font-weight="bold" fill="#000" text-anchor="middle">${labelText}</text>
-      </g>
-    `;
+    trainsHTML += `<g class="train-node"><rect x="${x - 18}" y="${yOffset - 10}" width="36" height="20" rx="4" fill="${color}" /><text x="${x}" y="${yOffset + 4}" font-size="10" font-weight="bold" fill="#000" text-anchor="middle">${labelText}</text></g>`;
   });
 
   svg.innerHTML = baseBoardHTML + trainsHTML;
@@ -277,32 +251,36 @@ dropZone.addEventListener("drop", e => {
   handleFile(e.dataTransfer.files[0]);
 });
 fileInput.addEventListener("change", e => handleFile(e.target.files[0]));
+
 function handleFile(file) {
-if (!file) return;
-const reader = new FileReader();
-reader.onload = e => {
-trains = parseOud2(e.target.result);
-const validTrains = trains.filter(t => t.stops.length > 0);
-turnarounds = buildTurnarounds(validTrains);
-if (validTrains.length > 0) {
-const minSec = Math.min(...validTrains.map(t => t.stops[0].arrSec));
-simTimeSec = minSec - 120;
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    trains = parseOud2(e.target.result);
+    const validTrains = trains.filter(t => t.stops.length > 0);
+    turnarounds = buildTurnarounds(validTrains);
+    if (validTrains.length > 0) {
+      const minSec = Math.min(...validTrains.map(t => t.stops[0].arrSec));
+      simTimeSec = minSec - 120;
+    }
+    document.getElementById("status-text").textContent = `読込完了: ${file.name}（有効列車 ${validTrains.length} 本 / 折り返し接続 ${turnarounds.length} 件）`;
+    updateTrains();
+  };
+  reader.readAsText(file, "UTF-8");
 }
-document.getElementById("status-text").textContent = 読込完了: ${file.name}（有効列車 ${validTrains.length} 本 / 折り返し接続 ${turnarounds.length} 件）;
-updateTrains();
-};
-reader.readAsText(file, "UTF-8");
-}
+
 document.getElementById("btn-play").addEventListener("click", () => { isPlaying = !isPlaying; });
+
 setInterval(() => {
-if (isPlaying) {
-const speed = parseInt(document.getElementById("speed-select").value, 10);
-simTimeSec += speed;
-}
-const hh = String(Math.floor(simTimeSec / 3600) % 24).padStart(2, "0");
-const mm = String(Math.floor((simTimeSec % 3600) / 60)).padStart(2, "0");
-const ss = String(simTimeSec % 60).padStart(2, "0");
-document.getElementById("clock").textContent = ${hh}:${mm}:${ss};
-updateTrains();
+  if (isPlaying) {
+    const speed = parseInt(document.getElementById("speed-select").value, 10);
+    simTimeSec += speed;
+  }
+  const hh = String(Math.floor(simTimeSec / 3600) % 24).padStart(2, "0");
+  const mm = String(Math.floor((simTimeSec % 3600) / 60)).padStart(2, "0");
+  const ss = String(simTimeSec % 60).padStart(2, "0");
+  document.getElementById("clock").textContent = `${hh}:${mm}:${ss}`;
+  updateTrains();
 }, 1000);
+
 drawTrackBoard();
