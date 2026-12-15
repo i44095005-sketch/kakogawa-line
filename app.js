@@ -32,12 +32,8 @@ const scaleX = 43;
 const offsetX = 60;
 let baseBoardHTML = "";
 
-// OuDiaの番線インデックス(1始まり)から正確なY座標を返す関数
 function getTrackY(st, trackIdx) {
   if (!st || st.tracks <= 1) return 150;
-  // trackIdx === 1 は1番目の番線（中央本線 y=150）
-  // trackIdx === 2 は2番目の番線（下側副本線 y=180）
-  // trackIdx === 3 は3番目の番線（上側線 y=120 ※西脇市3番線）
   if (trackIdx === 2) return 180;
   if (trackIdx === 3 && st.tracks >= 3) return 120;
   return 150;
@@ -67,14 +63,12 @@ function drawTrackBoard() {
   svg.innerHTML = baseBoardHTML;
 }
 
-
 function parseOud2(text) {
   const lines = text.split(/\r?\n/);
   const parsedTrains = [];
   let currentTrain = null;
   let direction = "down";
 
-  // 1. まずファイル内の「Eki.」セクションから各駅の番線数・番線名を抽出
   let inEki = false;
   let inTrack = false;
   let ekiList = [];
@@ -103,7 +97,6 @@ function parseOud2(text) {
     }
   }
 
-  // 読み取った番線情報をSTATIONSマスタに反映
   ekiList.forEach((ek, i) => {
     if (STATIONS[i] && ek.trackNames.length > 0) {
       STATIONS[i].tracks = ek.trackNames.length;
@@ -111,7 +104,6 @@ function parseOud2(text) {
     }
   });
 
-  // 2. 次に「Ressya.」セクションから各列車の時刻と番線番号（$以降の数値）を抽出
   for (let rawLine of lines) {
     const line = rawLine.trim();
     if (line === "Kudari.") direction = "down";
@@ -133,32 +125,44 @@ function parseOud2(text) {
         const rawStops = line.split("=")[1].split(",");
         rawStops.forEach((item, idx) => {
           if (!item) return;
-          // OuDiaSecondV2の形式: "1;605/606$1" ($の後が1始まりの番線インデックス)
-          const [statusPart, trackPart] = item.split("$");
-          const [status, times] = statusPart.split(";");
-          if ((status === "1" || status === "2") && times) {
-            const [arrStr, depStr] = times.split("/");
+          // OuDiaSecondV2の形式に対応: "1;着/発;番線" または "1;着/発$番線"
+          const [beforeDollar, dollarTrack] = item.split("$");
+          const semiParts = beforeDollar.split(";");
+          const status = semiParts[0];
+          const times = semiParts[1];
+          const semiTrack = semiParts[2]; // セミコロン3番目が番線番号
+
+          if ((status === "1" || status === "2") && times && times.trim() !== "") {
+            const parts = times.split("/");
+            const arrStr = parts[0] ? parts[0].trim() : "";
+            const depStr = parts.length > 1 && parts[1] ? parts[1].trim() : "";
             const arrSec = oudTimeToSec(arrStr || depStr);
             const depSec = oudTimeToSec(depStr || arrStr);
             const totalSt = ekiList.length > 0 ? ekiList.length : STATIONS.length;
             const stIndex = direction === "down" ? idx : (totalSt - 1 - idx);
             const st = STATIONS[stIndex];
 
-            if (st && arrSec !== null) {
-              // .oud2内の番線指定をそのまま採用（1=1番目, 2=2番目, 3=3番目）
+            if (st && arrSec !== null && depSec !== null) {
+              // 番線番号の取得（semiTrack または dollarTrack を参照）
+              const rawTrack = (semiTrack !== undefined && semiTrack.trim() !== "") ? semiTrack.trim() : (dollarTrack ? dollarTrack.trim() : "");
               let trackIdx = 1;
-              if (trackPart !== undefined && trackPart.trim() !== "") {
-                const parsedTrack = parseInt(trackPart.trim(), 10);
+              if (rawTrack !== "") {
+                const parsedTrack = parseInt(rawTrack, 10);
                 if (!isNaN(parsedTrack) && parsedTrack >= 1) {
                   trackIdx = parsedTrack;
+                } else if (parsedTrack === 0 && st.tracks >= 2) {
+                  // 0（未指定）の場合は下り1番線・上り2番線
+                  trackIdx = direction === "down" ? 1 : 2;
                 }
+              } else if (st.tracks >= 2) {
+                trackIdx = direction === "down" ? 1 : 2;
               }
 
               currentTrain.stops.push({
                 stationIdx: stIndex,
                 status: parseInt(status, 10),
-                arrSec,
-                depSec: depSec !== null ? depSec : arrSec,
+                arrSec: Math.min(arrSec, depSec),
+                depSec: Math.max(arrSec, depSec),
                 track: trackIdx
               });
             }
@@ -169,8 +173,6 @@ function parseOud2(text) {
   }
   return parsedTrains;
 }
-
-
 function buildTurnarounds(trainList) {
   const waits = [];
   const usedNext = new Set();
@@ -287,7 +289,8 @@ function updateTrains() {
       if (i < tr.stops.length - 1) {
         const next = tr.stops[i + 1];
         if (simTimeSec > s.depSec && simTimeSec < next.arrSec) {
-          const ratio = (simTimeSec - s.depSec) / (next.arrSec - s.depSec);
+          const span = next.arrSec - s.depSec;
+          const ratio = span > 0 ? (simTimeSec - s.depSec) / span : 0;
           const nextSt = STATIONS[next.stationIdx];
           currentKm = st.km + (nextSt.km - st.km) * ratio;
 
@@ -336,7 +339,7 @@ function handleFile(file) {
   const reader = new FileReader();
   reader.onload = e => {
     trains = parseOud2(e.target.result);
-    drawTrackBoard(); // ファイルから読み込んだ番線名・番線数で路線図を再描画
+    drawTrackBoard();
     const validTrains = trains.filter(t => t.stops.length > 0);
     turnarounds = buildTurnarounds(validTrains);
     if (validTrains.length > 0) {
@@ -364,5 +367,4 @@ setInterval(() => {
 }, 1000);
 
 drawTrackBoard();
-
 
