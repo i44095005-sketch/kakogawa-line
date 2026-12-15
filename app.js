@@ -32,26 +32,39 @@ const scaleX = 43;
 const offsetX = 60;
 let baseBoardHTML = "";
 
+// 駅と番線番号(1, 2, 3)から正確なY座標を返す関数
+function getTrackY(st, trackNum) {
+  if (!st || st.tracks <= 1) return 150;
+  if (trackNum === 2) return 180; // 2番線（下側）
+  if (trackNum === 3 && st.tracks === 3) return 120; // 3番線（上側・西脇市のみ）
+  return 150; // 1番線（中央本線）
+}
+
 function drawTrackBoard() {
   let html = `<line x1="${offsetX}" y1="150" x2="${offsetX + 48.5 * scaleX}" y2="150" class="track" />`;
 
   STATIONS.forEach(st => {
     const x = offsetX + st.km * scaleX;
+    // 2番線（下側ホーム・幅を少し広げて見やすく描画）
     if (st.tracks >= 2) {
-      html += `<path d="M ${x - 18} 150 L ${x - 10} 180 L ${x + 10} 180 L ${x + 18} 150" class="track" />`;
+      html += `<path d="M ${x - 24} 150 L ${x - 14} 180 L ${x + 14} 180 L ${x + 24} 150" class="track" />`;
+      html += `<text x="${x}" y="195" font-size="9" fill="#888" text-anchor="middle">2</text>`;
     }
+    // 3番線（上側ホーム・西脇市駅）
     if (st.tracks === 3) {
-      html += `<path d="M ${x - 18} 150 L ${x - 10} 120 L ${x + 10} 120 L ${x + 18} 150" class="track" />`;
+      html += `<path d="M ${x - 24} 150 L ${x - 14} 120 L ${x + 14} 120 L ${x + 24} 150" class="track" />`;
+      html += `<text x="${x}" y="112" font-size="9" fill="#888" text-anchor="middle">3</text>`;
     }
-    const r = st.tracks >= 2 ? 5 : 3;
+    const r = st.tracks >= 2 ? 4 : 3;
     const fill = st.tracks >= 2 ? "#00e676" : "#aaa";
     html += `<circle cx="${x}" cy="150" r="${r}" fill="${fill}" />`;
-    html += `<text x="${x}" y="215" class="station-label">${st.name}</text>`;
+    html += `<text x="${x}" y="218" class="station-label">${st.name}</text>`;
   });
 
   baseBoardHTML = html;
   svg.innerHTML = baseBoardHTML;
 }
+
 function parseOud2(text) {
   const lines = text.split(/\r?\n/);
   const parsedTrains = [];
@@ -86,13 +99,23 @@ function parseOud2(text) {
             const arrSec = oudTimeToSec(arrStr || depStr);
             const depSec = oudTimeToSec(depStr || arrStr);
             const stIndex = direction === "down" ? idx : (STATIONS.length - 1 - idx);
-            if (STATIONS[stIndex] && arrSec !== null) {
+            const st = STATIONS[stIndex];
+            if (st && arrSec !== null) {
+              // 番線の決定（指定があればその番号、未指定なら下り1番線・上り2番線）
+              let trackNum = 1;
+              if (trackPart !== undefined && trackPart !== "") {
+                trackNum = parseInt(trackPart, 10);
+                if (trackNum === 0) trackNum = 1; // 0指定時の安全補正
+              } else if (st.tracks >= 2) {
+                trackNum = direction === "down" ? 1 : 2;
+              }
+
               currentTrain.stops.push({
                 stationIdx: stIndex,
                 status: parseInt(status, 10),
                 arrSec,
                 depSec: depSec !== null ? depSec : arrSec,
-                track: parseInt(trackPart || "1", 10)
+                track: trackNum
               });
             }
           }
@@ -123,7 +146,7 @@ function buildTurnarounds(trainList) {
       if (prevLast.stationIdx === nextFirst.stationIdx && nextFirst.depSec > prevLast.arrSec) {
         waits.push({
           stationIdx: nextFirst.stationIdx,
-          track: nextFirst.track,
+          track: nextFirst.track || prevLast.track,
           startSec: prevLast.arrSec,
           endSec: nextFirst.depSec,
           label: op,
@@ -158,7 +181,7 @@ function buildTurnarounds(trainList) {
       const nextFirst = bestNext.tr.stops[0];
       waits.push({
         stationIdx: nextFirst.stationIdx,
-        track: nextFirst.track,
+        track: nextFirst.track || prevLast.track,
         startSec: prevLast.arrSec,
         endSec: nextFirst.depSec,
         label: bestNext.tr.operation || `折:${bestNext.tr.number || "臨"}`,
@@ -187,19 +210,19 @@ function updateTrains() {
   let trainsHTML = "";
   const colors = ["#e0e0e0", "#ff5252", "#40c4ff"];
 
+  // 1. 折り返し待機中（在線中）の列車を指定番線のホーム上に描画
   turnarounds.forEach(w => {
     if (simTimeSec > w.startSec && simTimeSec < w.endSec) {
       const st = STATIONS[w.stationIdx];
-      let yOffset = 150;
-      if (st.tracks >= 2 && w.track === 2) yOffset = 180;
-      if (st.tracks === 3 && w.track === 3) yOffset = 120;
+      const yOffset = getTrackY(st, w.track);
       const x = offsetX + st.km * scaleX;
       const color = colors[w.type] || "#40c4ff";
 
-      trainsHTML += `<g class="train-node"><rect x="${x - 24}" y="${yOffset - 10}" width="48" height="20" rx="4" fill="#2b303b" stroke="${color}" stroke-width="2" /><text x="${x}" y="${yOffset + 4}" font-size="9" font-weight="bold" fill="${color}" text-anchor="middle">${w.label}</text></g>`;
+      trainsHTML += `<g class="train-node"><rect x="${x - 22}" y="${yOffset - 9}" width="44" height="18" rx="4" fill="#2b303b" stroke="${color}" stroke-width="2" /><text x="${x}" y="${yOffset + 3}" font-size="9" font-weight="bold" fill="${color}" text-anchor="middle">${w.label}</text></g>`;
     }
   });
 
+  // 2. 走行中・駅停車中の列車を描画（ポイント転線の斜め移動を含む）
   trains.forEach(tr => {
     if (tr.stops.length === 0) return;
     const first = tr.stops[0];
@@ -207,23 +230,39 @@ function updateTrains() {
     if (simTimeSec < first.arrSec || simTimeSec > last.depSec) return;
 
     let currentKm = STATIONS[first.stationIdx].km;
-    let yOffset = 150;
+    let yOffset = getTrackY(STATIONS[first.stationIdx], first.track);
 
     for (let i = 0; i < tr.stops.length; i++) {
       const s = tr.stops[i];
       const st = STATIONS[s.stationIdx];
+      // 駅停車中（指定番線のホーム上にぴったり配置）
       if (simTimeSec >= s.arrSec && simTimeSec <= s.depSec) {
         currentKm = st.km;
-        if (st.tracks >= 2 && s.track === 2) yOffset = 180;
-        if (st.tracks === 3 && s.track === 3) yOffset = 120;
+        yOffset = getTrackY(st, s.track);
         break;
       }
+      // 駅間走行中（ポイント転線アニメーション付き）
       if (i < tr.stops.length - 1) {
         const next = tr.stops[i + 1];
         if (simTimeSec > s.depSec && simTimeSec < next.arrSec) {
           const ratio = (simTimeSec - s.depSec) / (next.arrSec - s.depSec);
           const nextSt = STATIONS[next.stationIdx];
           currentKm = st.km + (nextSt.km - st.km) * ratio;
+
+          const startY = getTrackY(st, s.track);
+          const endY = getTrackY(nextSt, next.track);
+
+          // 出発直後（進捗15%まで）はホーム番線から単線本線(150)へ斜めに合流
+          if (ratio < 0.15) {
+            const p = ratio / 0.15;
+            yOffset = startY + (150 - startY) * p;
+          } else if (ratio > 0.85) {
+            // 到着直前（進捗85%以降）は単線本線(150)から次駅のホーム番線へ斜めに進入
+            const p = (ratio - 0.85) / 0.15;
+            yOffset = 150 + (endY - 150) * p;
+          } else {
+            yOffset = 150; // 駅間は単線本線上を走行
+          }
           break;
         }
       }
@@ -233,7 +272,7 @@ function updateTrains() {
     const x = offsetX + currentKm * scaleX;
     const labelText = tr.number || "臨";
 
-    trainsHTML += `<g class="train-node"><rect x="${x - 18}" y="${yOffset - 10}" width="36" height="20" rx="4" fill="${color}" /><text x="${x}" y="${yOffset + 4}" font-size="10" font-weight="bold" fill="#000" text-anchor="middle">${labelText}</text></g>`;
+    trainsHTML += `<g class="train-node"><rect x="${x - 18}" y="${yOffset - 9}" width="36" height="18" rx="4" fill="${color}" /><text x="${x}" y="${yOffset + 3}" font-size="10" font-weight="bold" fill="#000" text-anchor="middle">${labelText}</text></g>`;
   });
 
   svg.innerHTML = baseBoardHTML + trainsHTML;
@@ -284,3 +323,5 @@ setInterval(() => {
 }, 1000);
 
 drawTrackBoard();
+
+
